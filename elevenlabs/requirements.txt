@@ -1,7 +1,0 @@
-elevenlabs>=1.0.0
-fastapi
-uvicorn[standard]
-websockets
-python-dotenv
-requests
-numpy

@@ -1,5 +1,5 @@
 {
-  "name": "healthcare-outreach-node",
+  "name": "signal-dotorg-hls-demo",
   "version": "1.0.0",
   "description": "Owl Health member outreach demo — Node.js/TypeScript with TAC + AWS AgentCore",
   "main": "dist/index.js",

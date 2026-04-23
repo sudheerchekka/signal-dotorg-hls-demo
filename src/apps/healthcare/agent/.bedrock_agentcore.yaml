@@ -4,12 +4,12 @@ agents:
     name: outreachAgent_Agent
     language: python
     node_version: null
-    entrypoint: /Users/schekka/projects/sierra-projects/healthcare-outreach-node/src/apps/healthcare/agent/src/main.py
+    entrypoint: /Users/schekka/projects/sierra-projects/signal-dotorg-hls-demo/src/apps/healthcare/agent/src/main.py
     deployment_type: direct_code_deploy
     runtime_type: PYTHON_3_10
     platform: linux/amd64
     container_runtime: null
-    source_path: /Users/schekka/projects/sierra-projects/healthcare-outreach-node/src/apps/healthcare/agent/src
+    source_path: /Users/schekka/projects/sierra-projects/signal-dotorg-hls-demo/src/apps/healthcare/agent/src
     aws:
       execution_role: arn:aws:iam::867484012822:role/AmazonBedrockAgentCoreSDKRuntime-us-east-1-707172926d
       execution_role_auto_create: false
@@ -32,7 +32,7 @@ agents:
     bedrock_agentcore:
       agent_id: outreachAgent_Agent-BQvVaaFKxI
       agent_arn: arn:aws:bedrock-agentcore:us-east-1:867484012822:runtime/outreachAgent_Agent-BQvVaaFKxI
-      agent_session_id: null
+      agent_session_id: a3077d84-4ae2-4830-81c3-450a1191253a
     codebuild:
       project_name: null
       execution_role: null

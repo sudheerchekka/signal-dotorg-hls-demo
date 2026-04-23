@@ -78,10 +78,6 @@ APP_PORT = int(os.environ.get("APP_PORT", "8001"))
 AGENT_LOCAL_URL = os.environ.get("AGENT_LOCAL_URL", "").rstrip("/")
 AGENT_LOCAL_WS_URL = AGENT_LOCAL_URL.replace("http://", "ws://").replace("https://", "wss://") + "/ws" if AGENT_LOCAL_URL else ""
 
-AGENT_BACKEND = os.environ.get("AGENT_BACKEND", "agentcore")  # "agentcore" | "elevenlabs"
-EL_PORT       = int(os.environ.get("ELEVENLABS_PORT", "8002"))
-EL_BASE       = f"http://localhost:{EL_PORT}"
-
 MEMORY_BASE = "https://memory.twilio.com"
 MEMORY_STORE_ID = os.environ.get("MEMORY_STORE_ID", "")
 MEMORY_API_KEY = os.environ.get("TWILIO_API_KEY", "")
@@ -490,26 +486,11 @@ async def post_twiml(request: Request) -> Response:
 
 @app.post("/twiml-outbound")
 async def post_twiml_outbound(request: Request) -> Response:
-    """TwiML for outbound calls. Routes to ConversationRelay (agentcore) or Stream (elevenlabs)."""
+    """TwiML for outbound calls."""
     params = dict(request.query_params)
     conv_id = params.get("conv_id", "")
     ctx = pending_outbound_context.get(conv_id) if conv_id else None
 
-    if AGENT_BACKEND == "elevenlabs":
-        proto    = request.headers.get("x-forwarded-proto", "https")
-        host     = request.headers.get("host", PUBLIC_DOMAIN)
-        ws_proto = "wss" if proto == "https" else "ws"
-        twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Connect>
-    <Stream url="{ws_proto}://{host}/ws-el">
-      <Parameter name="conv_id" value="{conv_id}" />
-    </Stream>
-  </Connect>
-</Response>"""
-        return Response(content=twiml, media_type="application/xml")
-
-    # agentcore — ConversationRelay
     greeting = ctx.get("greeting", "") if ctx else "Hello! This is the Owl Health Care Team."
     form = {k: str(v) for k, v in (await request.form()).items()}
     ws_url, callback_url = _get_urls(request)
@@ -557,17 +538,6 @@ async def set_outbound_context(request: Request) -> dict:
         return {"success": False, "error": "conv_id required"}
     pending_outbound_context[conv_id] = body
     logger.info(f"[ipc] outbound context stored conv_id={conv_id} member={body.get('name')}")
-
-    # Forward to ElevenLabs server so it has context when the Stream WebSocket connects
-    if AGENT_BACKEND == "elevenlabs":
-        import httpx
-        try:
-            async with httpx.AsyncClient() as client:
-                await client.post(f"{EL_BASE}/set-outbound-context", json=body, timeout=5)
-            logger.info(f"[ipc] forwarded context to ElevenLabs server conv_id={conv_id}")
-        except Exception as e:
-            logger.warning(f"[ipc] ElevenLabs context forward failed: {e}")
-
     return {"success": True}
 
 
@@ -577,74 +547,7 @@ async def get_outbound_phone(conv_id: str) -> dict:
     entry = outbound_conversation_map.get(conv_id)
     if isinstance(entry, dict):
         return {"phone": entry.get("phone", ""), "profileId": entry.get("profileId", "")}
-    if isinstance(entry, str):
-        # Legacy string entry (elevenlabs ws-el path) — no profileId cached
-        return {"phone": entry, "profileId": ""}
-    phone = ""
-
-    # Fallback for elevenlabs backend: the stream start event has no Maestro conv_id,
-    # so the map is keyed by synthetic outbound-* id. Look up participants via Conversations API.
-    if conv_id.startswith("conv_conversation_") and MEMORY_API_KEY:
-        import httpx
-        try:
-            async with httpx.AsyncClient() as client:
-                res = await client.get(
-                    f"https://conversations.twilio.com/v2/Conversations/{conv_id}/Participants",
-                    auth=(MEMORY_API_KEY, MEMORY_API_TOKEN),
-                    timeout=5,
-                )
-                participants = res.json().get("participants", [])
-                our_number = os.environ.get("TWILIO_TAC_PHONE_NUMBER", "")
-                for p in participants:
-                    addresses = p.get("addresses") or []
-                    address = addresses[0].get("address", "") if addresses else ""
-                    # Pick the participant whose address is not our Twilio number
-                    if address and address != our_number and address.startswith("+"):
-                        outbound_conversation_map[conv_id] = address
-                        logger.info(f"[get-outbound-phone] resolved via API {conv_id} → {address}")
-                        return {"phone": address}
-        except Exception as e:
-            logger.warning(f"[get-outbound-phone] API fallback failed: {e}")
-
-    return {"phone": phone}
-
-
-@app.websocket("/ws-el")
-async def ws_el_proxy(websocket: WebSocket) -> None:
-    """Proxy Twilio <Stream> WebSocket to ElevenLabs server (elevenlabs backend only)."""
-    await websocket.accept()
-    el_ws_url = f"ws://localhost:{EL_PORT}/ws"
-    try:
-        async with websockets.connect(el_ws_url) as el_ws:
-            async def twilio_to_el() -> None:
-                async for msg in websocket.iter_text():
-                    # Intercept the start event to map Maestro conv_id → phone
-                    try:
-                        parsed = json.loads(msg)
-                        if parsed.get("event") == "start":
-                            start = parsed.get("start", {})
-                            logger.info(f"[ws-el] start event keys: {list(start.keys())} customParameters={start.get('customParameters')}")
-                            maestro_conv_id = start.get("conversationSid", "")
-                            outbound_conv_id = start.get("customParameters", {}).get("conv_id", "")
-                            if outbound_conv_id and outbound_conv_id in pending_outbound_context:
-                                ctx = pending_outbound_context[outbound_conv_id]
-                                phone = ctx.get("phone", "")
-                                # Map the real Maestro conv_id if available, else keep synthetic id
-                                map_key = maestro_conv_id or outbound_conv_id
-                                member_pid = _lookup_profile_id(phone) if phone else ""
-                                outbound_conversation_map[map_key] = {"phone": phone, "profileId": member_pid or ""}
-                                logger.info(f"[ws-el] mapped {map_key} → phone={phone} profileId={member_pid or '(none)'}")
-                    except Exception:
-                        pass
-                    await el_ws.send(msg)
-
-            async def el_to_twilio() -> None:
-                async for msg in el_ws:
-                    await websocket.send_text(msg if isinstance(msg, str) else msg.decode())
-
-            await asyncio.gather(twilio_to_el(), el_to_twilio())
-    except Exception as e:
-        logger.error(f"[ws-el] proxy error: {e}")
+    return {"phone": "", "profileId": ""}
 
 
 @app.post("/ci-webhook")
@@ -663,6 +566,18 @@ async def ci_webhook_proxy(request: Request) -> dict:
     except Exception as e:
         logger.error(f"[ci-webhook] proxy failed: {e}")
         return {"success": False}
+
+
+@app.post("/browser-answer-twiml")
+async def browser_answer_twiml(request: Request) -> Response:
+    """TwiML: connect member's answered call back to the browser via Twilio Client."""
+    twiml = """<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Dial>
+    <Client>care-team-agent</Client>
+  </Dial>
+</Response>"""
+    return Response(content=twiml, media_type="application/xml")
 
 
 @app.get("/health")
