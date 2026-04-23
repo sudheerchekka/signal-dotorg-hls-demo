@@ -21,4 +21,10 @@ npm-debug.log*
 
 # Vendored SDK — copy from ~/.claude/cache/twilio-agent-connect-python before docker build
 vendor/
-elevenlabs/__pycache__/
+
+# Python
+__pycache__/
+*.pyc
+
+# AgentCore build artifacts
+**/.bedrock_agentcore/**/dependencies.zip
