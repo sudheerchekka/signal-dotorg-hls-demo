@@ -175,6 +175,37 @@ export async function startHealthcareAppServer(): Promise<void> {
     }
   });
 
+  // ── Outbound call (direct-to-Flex test path) ────────────────────────────
+  app.post('/api/outbound-call-flex', async (req, reply) => {
+    const {
+      name = 'Member',
+      phone = '',
+      reason = 'flex_test',
+      urgency = 'normal',
+      targetQueue = 'default',
+    } = req.body as Record<string, string>;
+
+    const dialTo = OUTBOUND_CALL_TO || normalizePhone(phone);
+    if (!dialTo) return reply.status(400).send({ success: false, error: 'No destination number configured' });
+
+    // Route answered call directly to Flex enqueue TwiML on TAC server.
+    const params = new URLSearchParams({
+      reason,
+      urgency,
+      targetQueue,
+      memberName: name,
+    });
+    const twimlUrl = `https://${VOICE_DOMAIN}/flex-direct-twiml?${params}`;
+
+    try {
+      const call = await twilioClient.calls.create({ to: dialTo, from: PHONE_NUMBER, url: twimlUrl });
+      console.log(`[outbound-call-flex] initiated member=${name} callSid=${call.sid} reason=${reason} urgency=${urgency} queue=${targetQueue}`);
+      reply.send({ success: true, call_sid: call.sid });
+    } catch (e) {
+      reply.status(500).send({ success: false, error: String(e) });
+    }
+  });
+
   // ── Reset member call history ────────────────────────────────────────────
   app.post('/api/reset-member', async (req, reply) => {
     const { profile_id } = req.body as { profile_id: string };

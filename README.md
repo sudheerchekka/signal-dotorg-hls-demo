@@ -10,6 +10,7 @@ This app powers a care team portal where agents can trigger outbound voice calls
 
 - **Outbound voice calls** — care team dials a member, agent greets them by name with their follow-up topic, and conducts a personalized care conversation
 - **Inbound voice calls** — caller is identified by phone; agent has full context from past interactions
+- **Automatic Flex escalation** — if caller asks for a human (or safety-risk language is detected), active call is transferred to Twilio Flex
 - **Outreach SMS** — send a personalized follow-up message from the dashboard
 - **Live member dashboard** — browser UI that loads member profiles, statuses, and last call summaries from TAC Memory Store
 - **Post-call summary** — Conversation Intelligence extracts a summary and writes it back to the member's profile automatically
@@ -175,6 +176,25 @@ cp .env.example .env
 | `AWS_ACCESS_KEY_ID` | AWS access key (not needed when using `AWS_PROFILE` or an IAM role) |
 | `AWS_SECRET_ACCESS_KEY` | AWS secret key (not needed when using `AWS_PROFILE` or an IAM role) |
 | `AGENT_LOCAL_URL` | Local dev only — set to `http://localhost:<port>` to bypass presigned URL and connect directly to `agentcore dev` |
+| `ESCALATION_ENABLED` | Enable automatic escalation to Flex (`true`/`false`) |
+| `TWILIO_FLEX_HANDOFF_APPLICATION_SID` | TwiML Application SID (`AP...`) used for handoff into Studio/Flex |
+| `TWILIO_FLEX_DEFAULT_QUEUE` | Optional queue label included in escalation logs/metadata |
+| `TWILIO_FLEX_ESCALATION_ANNOUNCEMENT` | Spoken prompt before call transfer |
+
+### Automatic escalation to Flex
+
+During live calls, the AgentCore runtime can emit an escalation control message to the TAC server. In Phase 1, this trigger is deterministic based on the caller utterance (for example: "I want a human" or safety-risk phrases like "chest pain").
+
+When triggered:
+
+1. The TAC server resolves the active call SID for the ConversationRelay conversation.
+2. The TAC server updates the live call via Twilio Calls API with transfer TwiML.
+3. Twilio dials `TWILIO_FLEX_HANDOFF_APPLICATION_SID` via `<Dial><Application ...></Application></Dial>`, and the mapped Studio Flow creates the Flex task.
+
+Implementation locations:
+
+- Agent signal: `src/apps/healthcare/agent/src/main.py`
+- Transfer execution: `src/tac/server.py`
 
 ---
 
@@ -343,6 +363,7 @@ print(json.dumps(c))
 | `POST` | `/set-outbound-context` | IPC: stores outbound call context before dial |
 | `GET` | `/get-outbound-phone/{conv_id}` | IPC: Node.js CI webhook resolves member phone number |
 | `POST` | `/ci-webhook` | Proxy to Node.js app server (port 8001) |
+| `POST` | `/flex-direct-twiml` | Direct test TwiML: immediately enqueues the answered call into Flex |
 | `GET` | `/health` | Health check |
 
 **Node.js app server (port 8001) — dashboard and application APIs**
@@ -352,9 +373,25 @@ print(json.dumps(c))
 | `GET` | `/members.html` | Care team member list dashboard (static) |
 | `GET` | `/api/members` | All member profiles from TAC Memory Store |
 | `POST` | `/api/outbound-call` | Initiate outbound voice call |
+| `POST` | `/api/outbound-call-flex` | Initiate outbound test call that routes directly to Flex enqueue |
 | `POST` | `/api/send-sms` | Send outreach SMS |
 | `POST` | `/api/reset-member` | Clear call history for a member |
 | `POST` | `/ci-webhook` | CI operator result → write to member profile |
+
+### Direct-to-Flex outbound test
+
+Use this when you want to validate Flex routing without waiting for AI escalation.
+
+1. Ensure Flex config env vars are set (`TWILIO_FLEX_HANDOFF_APPLICATION_SID`, optional announcement).
+2. Use the **Flex** action button in `members.html`, or call:
+
+```bash
+curl -X POST http://localhost:8001/api/outbound-call-flex \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Test Member","phone":"+15551234567","reason":"manual_flex_test","urgency":"normal","targetQueue":"default"}'
+```
+
+This places an outbound call to the member and, on answer, Twilio immediately enqueues the call into Flex.
 
 ---
 

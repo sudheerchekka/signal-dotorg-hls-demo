@@ -235,6 +235,8 @@
     .btn-sms:hover   { background: var(--dark); color: var(--white); transform: translateY(-1px); box-shadow: 0 4px 10px rgba(13,18,43,.25); }
     .btn-voice { background: var(--primary-light); color: var(--primary-dark); }
     .btn-voice:hover { background: var(--primary); color: var(--white); transform: translateY(-1px); box-shadow: 0 4px 10px rgba(242,47,70,.35); }
+    .btn-flex  { background: #fff7ed; color: #9a3412; }
+    .btn-flex:hover  { background: #c2410c; color: var(--white); transform: translateY(-1px); box-shadow: 0 4px 10px rgba(194,65,12,.28); }
     .btn-reset { background: #fef2f2; color: #991b1b; }
     .btn-reset:hover { background: #991b1b; color: var(--white); transform: translateY(-1px); box-shadow: 0 4px 10px rgba(153,27,27,.25); }
     .btn svg { flex-shrink: 0; }
@@ -500,6 +502,10 @@
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12 19.79 19.79 0 0 1 1.61 3.5 2 2 0 0 1 3.6 1.37h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 9a16 16 0 0 0 6 6l.91-.91a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 21.73 16.92z"/></svg>
               Voice
             </button>
+            <button class="btn btn-flex" onclick="triggerFlexTest(${idx})">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 9h8"/><path d="M8 13h6"/><path d="M12 20h9"/><path d="M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>
+              Flex
+            </button>
             <button class="btn btn-reset" onclick="resetMember(${idx})">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-4.5"/></svg>
               Reset
@@ -589,6 +595,39 @@
         showToast(`📞 Calling ${m.name} — ${m.next_follow_up}`, 'success');
       } else {
         showToast(`Call failed: ${data.error}`, 'error');
+      }
+    } catch (e) {
+      showToast('Could not reach app server. Is it running on port 8001?', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = originalHTML;
+    }
+  }
+
+  async function triggerFlexTest(idx) {
+    const m = members[idx];
+    const btn = event.currentTarget;
+    const originalHTML = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = '⏳';
+
+    try {
+      const res = await fetch('http://localhost:8001/api/outbound-call-flex', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: m.name,
+          phone: m.phone,
+          reason: 'manual_flex_test',
+          urgency: 'normal',
+          targetQueue: 'default',
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`☎️ Flex test call started for ${m.name}`, 'success');
+      } else {
+        showToast(`Flex test failed: ${data.error}`, 'error');
       }
     } catch (e) {
       showToast('Could not reach app server. Is it running on port 8001?', 'error');

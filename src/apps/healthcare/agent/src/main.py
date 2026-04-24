@@ -8,6 +8,7 @@ Invoked by:   Python TAC server via presigned AgentCore WebSocket (primary path)
 WebSocket protocol (used by src/tac/server.py):
   Receive: {"type": "prompt", "voicePrompt": "...", "systemPrompt": "...", "memoryContext": "..."}
            {"type": "interrupt", "utterance_until_interrupt": "..."}
+    Send:    {"type": "escalate", "reason": "...", "urgency": "normal|high", "targetQueue": "default"}
   Send:    {"type": "text", "token": "...", "last": false}
            {"type": "text", "token": "", "last": true}   ← end-of-response sentinel
 
@@ -43,6 +44,37 @@ Ask no more than 3 questions total across the entire call. Once you have collect
 thank the member warmly by name, let them know the care team will follow up if needed, and wrap up the conversation. \
 If at any point the member says they cannot talk, are busy, or says goodbye, immediately acknowledge and wrap up \
 warmly — do not continue asking questions."""
+
+
+def _detect_escalation_signal(user_text: str) -> tuple[bool, str, str]:
+    """Deterministic phase-1 escalation trigger from caller utterance."""
+    text = (user_text or "").lower()
+    distress_phrases = [
+        "emergency",
+        "can't breathe",
+        "cannot breathe",
+        "chest pain",
+        "suicidal",
+        "hurt myself",
+        "harm myself",
+        "911",
+    ]
+    if any(phrase in text for phrase in distress_phrases):
+        return True, "safety_risk", "high"
+
+    human_handoff_phrases = [
+        "human",
+        "real person",
+        "representative",
+        "agent",
+        "supervisor",
+        "someone else",
+        "care specialist",
+    ]
+    if any(phrase in text for phrase in human_handoff_phrases):
+        return True, "member_requested_human", "normal"
+
+    return False, "", ""
 
 
 def turns_to_messages(turns: list) -> Messages:
@@ -238,6 +270,18 @@ async def handle_voice_websocket(websocket, request_context=None):
                 voice_prompt = msg.get("voicePrompt", "")
                 system_prompt = msg.get("systemPrompt", "")
                 memory_context = msg.get("memoryContext", "")
+
+                escalate, reason, urgency = _detect_escalation_signal(voice_prompt)
+                if escalate:
+                    log.info(f"[ws] escalation triggered reason={reason} urgency={urgency}")
+                    await websocket.send_text(json.dumps({
+                        "type": "escalate",
+                        "reason": reason,
+                        "urgency": urgency,
+                        "targetQueue": "default",
+                    }))
+                    await websocket.send_text(json.dumps({"type": "text", "token": "", "last": True}))
+                    continue
 
                 # First prompt: build the agent with effective system prompt
                 if agent is None:
