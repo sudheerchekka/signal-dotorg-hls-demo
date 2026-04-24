@@ -11,7 +11,8 @@ WORKDIR /app
 # Python deps (vendor/ must be present before building — see README)
 COPY vendor/ ./vendor/
 COPY src/tac/requirements.txt ./src/tac/requirements.txt
-RUN pip install --no-cache-dir -r src/tac/requirements.txt
+COPY src/tac/requirements.docker.txt ./src/tac/requirements.docker.txt
+RUN pip install --no-cache-dir -r src/tac/requirements.docker.txt
 
 # Node.js deps + TypeScript build
 COPY package*.json ./

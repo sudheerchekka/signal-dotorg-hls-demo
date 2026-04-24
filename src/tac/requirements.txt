@@ -1,4 +1,5 @@
-twilio-agent-connect @ file:///app/vendor/twilio-agent-connect
+# Note: install twilio-agent-connect separately in local dev.
+# Docker installs it via src/tac/requirements.docker.txt from /app/vendor.
 bedrock-agentcore>=1.0.3
 strands-agents
 fastapi

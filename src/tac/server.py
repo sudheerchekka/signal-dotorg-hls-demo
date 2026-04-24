@@ -96,12 +96,23 @@ MEMORY_STORE_ID = os.environ.get("MEMORY_STORE_ID", "")
 MEMORY_API_KEY = os.environ.get("TWILIO_API_KEY", "")
 MEMORY_API_TOKEN = os.environ.get("TWILIO_API_TOKEN", "")
 
-# AgentCore presigned-URL WebSocket client
+# AgentCore presigned-URL WebSocket client (lazy init so Flex-only tests need no AWS creds)
 agentcore_client: Optional[AgentCoreRuntimeClient] = None
-if AGENTCORE_RUNTIME_ARN:
-    agentcore_client = AgentCoreRuntimeClient(region=AWS_REGION)
-else:
-    logger.warning("VOICE_CONCIERGE_RUNTIME_ARN not set — AgentCore calls will fail")
+
+
+def _get_agentcore_client() -> Optional[AgentCoreRuntimeClient]:
+    global agentcore_client
+    if agentcore_client:
+        return agentcore_client
+    if not AGENTCORE_RUNTIME_ARN:
+        logger.warning("VOICE_CONCIERGE_RUNTIME_ARN not set — AgentCore calls disabled")
+        return None
+    try:
+        agentcore_client = AgentCoreRuntimeClient(region=AWS_REGION)
+        return agentcore_client
+    except Exception as e:
+        logger.error(f"[agentcore] client init failed: {e}")
+        return None
 
 # TAC + VoiceChannel (memory retrieval disabled; we fetch it ourselves)
 tac = TAC(config=TACConfig.from_env())
@@ -280,10 +291,11 @@ async def get_or_create_agent_ws(session_id: str) -> Optional[websockets.ClientC
             url = AGENT_LOCAL_WS_URL
             logger.info(f"[agentcore] local dev connecting to {url}")
         else:
-            if not agentcore_client:
+            client = _get_agentcore_client()
+            if not client:
                 logger.error("[agentcore] no client and AGENT_LOCAL_URL not set")
                 return None
-            url = agentcore_client.generate_presigned_url(
+            url = client.generate_presigned_url(
                 runtime_arn=AGENTCORE_RUNTIME_ARN,
                 session_id=session_id,
             )

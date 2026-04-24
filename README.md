@@ -225,6 +225,7 @@ https://abc123.ngrok-free.app/twiml
 cd src/tac
 python3 -m venv .venv          # first time only
 source .venv/bin/activate
+# Install TAC SDK separately (https://github.com/twilio/twilio-agent-connect-python), then install shared deps
 pip install -r requirements.txt  # first time only
 uvicorn server:app --port 8000 --reload
 ```
@@ -383,6 +384,7 @@ print(json.dumps(c))
 Use this when you want to validate Flex routing without waiting for AI escalation.
 
 1. Ensure Flex config env vars are set (`TWILIO_FLEX_HANDOFF_APPLICATION_SID`, optional announcement).
+2. For Flex-only testing (no voice agent), leave `VOICE_CONCIERGE_RUNTIME_ARN` empty and do not set `AWS_PROFILE`/AWS keys.
 2. Use the **Flex** action button in `members.html`, or call:
 
 ```bash
