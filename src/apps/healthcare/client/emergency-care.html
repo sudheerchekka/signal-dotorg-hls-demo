@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Owl Emergency Care Command Center</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --ink-soft: #334155;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --accent: #b91c1c;
+      --accent-soft: #fee2e2;
+      --ok: #166534;
+      --ok-soft: #dcfce7;
+      --warn: #92400e;
+      --warn-soft: #fef3c7;
+      --radius: 12px;
+      --shadow: 0 2px 12px rgba(2, 6, 23, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background: linear-gradient(180deg, #f1f5f9 0%, #f8fafc 200px);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 24px; }
+    .topbar {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .title h1 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: -0.3px;
+    }
+    .title p {
+      margin: 5px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid #fecaca;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-weight: 600;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .actions { display: flex; gap: 8px; }
+    .btn {
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #f8fafc; }
+    .btn.primary {
+      border-color: #fecaca;
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn.primary:hover { background: #991b1b; }
+    .card {
+      margin-top: 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+      font-size: 13px;
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      background: #f8fafc;
+    }
+    tr:last-child td { border-bottom: none; }
+    .member strong { display: block; }
+    .member span { color: var(--muted); font-size: 12px; }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.35px;
+      text-transform: uppercase;
+      border: 1px solid transparent;
+    }
+    .status.pending { color: var(--warn); background: var(--warn-soft); border-color: #fde68a; }
+    .status.pending-review { color: #1e3a8a; background: #dbeafe; border-color: #93c5fd; }
+    .status.awaiting-labs { color: #7c2d12; background: #ffedd5; border-color: #fdba74; }
+    .status.under-observation { color: #6b21a8; background: #f3e8ff; border-color: #d8b4fe; }
+    .status.ready-discharge { color: #065f46; background: #d1fae5; border-color: #6ee7b7; }
+    .status.completed { color: var(--ok); background: var(--ok-soft); border-color: #86efac; }
+    .status.other { color: var(--ink-soft); background: #e2e8f0; border-color: #cbd5e1; }
+    .med {
+      width: 100%;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 8px;
+      font: inherit;
+      background: #fff;
+    }
+    .med:focus {
+      outline: none;
+      border-color: #94a3b8;
+      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.2);
+    }
+    .notes {
+      width: 100%;
+      min-height: 72px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 9px;
+      font: inherit;
+      resize: vertical;
+    }
+    .notes:focus {
+      outline: none;
+      border-color: #94a3b8;
+      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.2);
+    }
+    #toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: all 0.2s;
+      pointer-events: none;
+    }
+    #toast.show { opacity: 1; transform: translateY(0); }
+    #toast.ok { background: #14532d; }
+    #toast.err { background: #7f1d1d; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="title">
+        <h1>Owl Emergency Care Command Center</h1>
+        <p>Clinical sensor simulation: record discharge and write follow-up context to customer memory.</p>
+      </div>
+      <div class="actions">
+        <span class="pill">Owl Emergency Care</span>
+        <button class="btn primary" id="refreshBtn" onclick="loadMembers()">Refresh</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Patient</th>
+            <th>Primary Care Practice</th>
+            <th>Emergency Presentation Reason</th>
+            <th>Status</th>
+            <th>Medication Prescribed</th>
+            <th>Discharge Notes</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let members = [];
+    const DUMMY_PATIENTS = [
+      { name: 'Alex Mercer', member_id: 'EC-2001', phone: '+15551000001', status: 'pending', isDummy: true },
+      { name: 'Priya Nair', member_id: 'EC-2002', phone: '+15551000002', status: 'awaiting labs', isDummy: true },
+      { name: 'Jordan Lee', member_id: 'EC-2003', phone: '+15551000003', status: 'pending clinical review', isDummy: true },
+      { name: 'Sofia Ramirez', member_id: 'EC-2004', phone: '+15551000004', status: 'under observation', isDummy: true },
+      { name: 'Ethan Brooks', member_id: 'EC-2005', phone: '+15551000005', status: 'ready for discharge', isDummy: true },
+    ];
+    const RANDOM_PRACTICES = [
+      'Riverbend Family Medicine',
+      'Summit Primary Care Group',
+      'Lakeside Internal Medicine',
+      'Cedar Grove Health Partners',
+      'Northgate Community Clinic',
+      'Maplewood Medical Associates',
+    ];
+    const PRESENTATION_REASONS = [
+      {
+        title: 'Chest pain and shortness of breath',
+        detail: 'Intermittent chest tightness for 3 hours with exertional dyspnea and mild diaphoresis. ECG and troponin follow-up requested before discharge.',
+      },
+      {
+        title: 'Fever with productive cough',
+        detail: '39.1C fever, yellow sputum, and pleuritic chest discomfort for 2 days. Suspected lower respiratory infection, started on empiric antibiotics.',
+      },
+      {
+        title: 'Severe hyperglycemia symptoms',
+        detail: 'Polyuria, polydipsia, fatigue, and fingerstick glucose > 320 mg/dL on arrival. Stabilized with fluids; diabetic medication adjustment planned.',
+      },
+      {
+        title: 'Hypertensive headache episode',
+        detail: 'Frontal headache with blood pressure 186/104 and transient blurred vision. No focal neurologic deficits; urgent blood pressure management initiated.',
+      },
+      {
+        title: 'Asthma exacerbation',
+        detail: 'Wheezing, accessory muscle use, and reduced peak flow after allergen exposure. Improved after bronchodilator treatment and observation.',
+      },
+      {
+        title: 'Abdominal pain with nausea',
+        detail: 'Right lower quadrant pain, nausea, and guarding noted during triage. Imaging ruled out acute surgery; close outpatient follow-up advised.',
+      },
+    ];
+
+    function statusClass(s) {
+      if (s === 'pending') return 'pending';
+      if (s === 'pending clinical review') return 'pending-review';
+      if (s === 'awaiting labs') return 'awaiting-labs';
+      if (s === 'under observation') return 'under-observation';
+      if (s === 'ready for discharge') return 'ready-discharge';
+      if (s === 'completed') return 'completed';
+      return 'other';
+    }
+
+    function showToast(text, kind = 'ok') {
+      const el = document.getElementById('toast');
+      el.textContent = text;
+      el.className = `show ${kind}`;
+      setTimeout(() => { el.className = ''; }, 3000);
+    }
+
+    function presentationForRow(idx) {
+      return PRESENTATION_REASONS[idx % PRESENTATION_REASONS.length];
+    }
+
+    function assignPractice(member, idx) {
+      if (idx === 0) return { ...member, primary_care_practice: 'Owl Health Consortium' };
+      const practice = RANDOM_PRACTICES[Math.floor(Math.random() * RANDOM_PRACTICES.length)];
+      return { ...member, primary_care_practice: practice };
+    }
+
+    function render() {
+      const body = document.getElementById('rows');
+      body.innerHTML = members.map((m, idx) => {
+        const status = (m.status || 'pending').toLowerCase();
+        const statusLabel = status === 'pending' ? 'pending clinical review' : status;
+        const presentation = presentationForRow(idx);
+        return `
+          <tr>
+            <td class="member"><strong>${m.name}</strong></td>
+            <td>${m.primary_care_practice || '-'}</td>
+            <td>
+              <div><strong>${presentation.title}</strong></div>
+              <div style="color:#64748b; font-size:12px; margin-top:4px;">${presentation.detail}</div>
+            </td>
+            <td><span class="status ${statusClass(statusLabel)}">${statusLabel}</span></td>
+            <td>
+              <select class="med" id="med-${idx}">
+                <option value="">Select medication</option>
+                <option value="Amoxicillin 500mg">Amoxicillin 500mg</option>
+                <option value="Metformin 500mg">Metformin 500mg</option>
+                <option value="Lisinopril 10mg">Lisinopril 10mg</option>
+                <option value="Atorvastatin 20mg">Atorvastatin 20mg</option>
+                <option value="Prednisone 20mg">Prednisone 20mg</option>
+              </select>
+            </td>
+            <td>
+              <textarea class="notes" id="note-${idx}" placeholder="Enter discharge notes for follow-up planning"></textarea>
+            </td>
+            <td>
+              <button class="btn primary" onclick="discharge(${idx})">Discharge</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadMembers() {
+      const btn = document.getElementById('refreshBtn');
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = 'Refreshing...';
+      try {
+        const res = await fetch('http://localhost:8001/api/members');
+        const data = await res.json();
+        const firstReal = (data.members || [])[0] || null;
+        const realRows = firstReal ? [{ ...firstReal, status: 'ready for discharge', isDummy: false }] : [];
+        members = [...realRows, ...DUMMY_PATIENTS].map((m, idx) => assignPractice(m, idx));
+        render();
+      } catch (e) {
+        members = [...DUMMY_PATIENTS].map((m, idx) => assignPractice(m, idx));
+        render();
+        showToast('Memory unavailable, showing demo patients only', 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+    }
+
+    async function discharge(idx) {
+      const m = members[idx];
+      const notesEl = document.getElementById(`note-${idx}`);
+      const medEl = document.getElementById(`med-${idx}`);
+      const notes = (notesEl.value || '').trim();
+      const medication = (medEl.value || '').trim();
+      if (!notes) {
+        showToast('Please add discharge notes first', 'err');
+        notesEl.focus();
+        return;
+      }
+      if (!medication) {
+        showToast('Please select medication prescribed', 'err');
+        medEl.focus();
+        return;
+      }
+
+      if (m.isDummy) {
+        members.splice(idx, 1);
+        render();
+        showToast(`Demo discharge recorded for ${m.name}`, 'ok');
+        return;
+      }
+
+      try {
+        const res = await fetch('http://localhost:8001/api/discharge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            profile_id: m.profile_id,
+            discharge_notes: notes,
+            medication_prescribed: medication,
+            disposition: 'discharged',
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || 'Unknown error');
+
+        members.splice(idx, 1);
+        render();
+        showToast(`Discharge recorded for ${m.name}`, 'ok');
+      } catch (e) {
+        showToast(`Discharge update failed: ${e.message || e}`, 'err');
+      }
+    }
+
+    loadMembers();
+  </script>
+</body>
+</html>

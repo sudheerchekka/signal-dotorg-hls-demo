@@ -226,6 +226,48 @@ export async function startHealthcareAppServer(): Promise<void> {
     }
   });
 
+  // ── Emergency care discharge trigger ─────────────────────────────────────
+  app.post('/api/discharge', async (req, reply) => {
+    const {
+      profile_id = '',
+      discharge_notes = '',
+      medication_prescribed = '',
+      disposition = 'discharged',
+    } = req.body as Record<string, string>;
+
+    if (!profile_id) return reply.status(400).send({ success: false, error: 'profile_id required' });
+    if (!discharge_notes.trim()) return reply.status(400).send({ success: false, error: 'discharge_notes required' });
+    if (!medication_prescribed.trim()) return reply.status(400).send({ success: false, error: 'medication_prescribed required' });
+
+    try {
+      const profile = await fetchProfile(profile_id);
+      if (!profile) {
+        return reply.status(404).send({ success: false, error: 'Profile not found in memory store' });
+      }
+      const existingOutreach = (profile?.traits?.outreach ?? {}) as Record<string, unknown>;
+      const ts = new Date().toISOString();
+      const followUpReason = `${discharge_notes.trim()} Medication prescribed: ${medication_prescribed.trim()}.`;
+      await updateProfileTraits(profile_id, 'outreach', {
+        ...existingOutreach,
+        nextFollowUp: 'Post-ED follow-up call (attended emergency medicine at Owl Health Consortium Emergency Department)',
+        nextFollowUpReason: followUpReason,
+        status: 'pending',
+      });
+      console.log(`[discharge] profileId=${profile_id} disposition=${disposition} ts=${ts}`);
+      reply.send({ success: true, profile_id, disposition, discharge_timestamp: ts });
+    } catch (e) {
+      const axErr = e as { response?: { status?: number; data?: unknown }; message?: string };
+      const upstreamStatus = axErr.response?.status;
+      const upstreamBody = axErr.response?.data;
+      console.error(`[discharge] FAILED profileId=${profile_id} status=${upstreamStatus ?? 'unknown'} body=${JSON.stringify(upstreamBody)}`);
+      reply.status(500).send({
+        success: false,
+        error: `Discharge memory update failed${upstreamStatus ? ` (${upstreamStatus})` : ''}`,
+        details: upstreamBody ?? axErr.message ?? String(e),
+      });
+    }
+  });
+
   // ── Live CI operator results (snapshot) ─────────────────────────────────
   app.get('/api/ci-results/:profileId', async (req, reply) => {
     const { profileId } = req.params as { profileId: string };
