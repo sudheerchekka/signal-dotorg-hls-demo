@@ -13,6 +13,7 @@ This app powers a care team portal where agents can trigger outbound voice calls
 - **Automatic Flex escalation** — if caller asks for a human (or safety-risk language is detected), active call is transferred to Twilio Flex
 - **Outreach SMS** — send a personalized follow-up message from the dashboard
 - **Live member dashboard** — browser UI that loads member profiles, statuses, and last call summaries from TAC Memory Store
+- **Emergency care command center** — simulated ED workflow with one live memory-backed patient plus local demo patients
 - **Post-call summary** — Conversation Intelligence extracts a summary and writes it back to the member's profile automatically
 
 ### How it works
@@ -22,7 +23,9 @@ Two servers run in parallel — a **Python TAC server** for all Twilio-facing tr
 ```
 Browser Dashboard (port 8001)
   │  GET  /api/members            → load profiles from TAC Memory Store
+  │  GET  /emergency-care.html    → emergency care simulation UI
   │  POST /api/outbound-call      → POST context to Python TAC server, place call via Twilio
+  │  POST /api/discharge          → writes discharge follow-up traits to TAC Memory Store
   │  POST /api/send-sms           → send SMS via Twilio SMS API
   │  POST /ci-webhook             → receive CI post-call summary → write to member profile
   │
@@ -87,6 +90,7 @@ signal-dotorg-hls-demo/
 │   │   └── healthcare/
 │   │       ├── client/                  # Browser dashboard
 │   │       │   ├── members.html         # Member list + actions
+│   │       │   ├── emergency-care.html  # Emergency care simulation UI
 │   │       │   └── owl-health-logo-*.svg
 │   │       ├── server/                  # Node.js app logic
 │   │       │   ├── api.ts               # Fastify routes — /api/*, /ci-webhook, dashboard
@@ -372,12 +376,35 @@ print(json.dumps(c))
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/members.html` | Care team member list dashboard (static) |
+| `GET` | `/emergency-care.html` | Emergency care simulation dashboard (static) |
 | `GET` | `/api/members` | All member profiles from TAC Memory Store |
 | `POST` | `/api/outbound-call` | Initiate outbound voice call |
 | `POST` | `/api/outbound-call-flex` | Initiate outbound test call that routes directly to Flex enqueue |
+| `POST` | `/api/discharge` | Persist discharge follow-up traits for a selected profile |
 | `POST` | `/api/send-sms` | Send outreach SMS |
 | `POST` | `/api/reset-member` | Clear call history for a member |
 | `POST` | `/ci-webhook` | CI operator result → write to member profile |
+
+### Emergency care demo
+
+Open:
+
+```
+http://localhost:8001/emergency-care.html
+```
+
+Current demo behavior:
+
+- The first table row is loaded from the first profile returned by `/api/members` (live memory-backed patient).
+- Five additional rows are local dummy patients for presentation purposes only.
+- The first row is labeled with primary care practice `Owl Health Consortium`; other rows use randomized practice names.
+- On successful discharge, the row is removed from the table immediately and returns only after refresh.
+
+When discharging a memory-backed patient, `/api/discharge` updates the profile's `outreach` trait group with:
+
+- `nextFollowUp`: `Post-ED follow-up call (attended emergency medicine at Owl Health Consortium Emergency Department)`
+- `nextFollowUpReason`: `<discharge notes> Medication prescribed: <selected medication>.`
+- `status`: `pending`
 
 ### Direct-to-Flex outbound test
 
