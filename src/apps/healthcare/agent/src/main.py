@@ -8,6 +8,7 @@ Invoked by:   Python TAC server via presigned AgentCore WebSocket (primary path)
 WebSocket protocol (used by src/tac/server.py):
   Receive: {"type": "prompt", "voicePrompt": "...", "systemPrompt": "...", "memoryContext": "..."}
            {"type": "interrupt", "utterance_until_interrupt": "..."}
+    Send:    {"type": "escalate", "reason": "...", "urgency": "normal|high", "targetQueue": "default"}
   Send:    {"type": "text", "token": "...", "last": false}
            {"type": "text", "token": "", "last": true}   ← end-of-response sentinel
 
@@ -18,7 +19,7 @@ HTTP entrypoint (legacy / agentcore invoke):
 import asyncio
 import json
 import os
-from strands import Agent
+from strands import Agent, tool
 from strands.types.content import Messages
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from bedrock_agentcore.memory import MemorySessionManager
@@ -42,7 +43,30 @@ Avoid asking for information you already have from the member's profile or prior
 Ask no more than 3 questions total across the entire call. Once you have collected answers to those questions, \
 thank the member warmly by name, let them know the care team will follow up if needed, and wrap up the conversation. \
 If at any point the member says they cannot talk, are busy, or says goodbye, immediately acknowledge and wrap up \
-warmly — do not continue asking questions."""
+warmly — do not continue asking questions.
+
+If the member asks to speak to a human, agent, representative, or care specialist, acknowledge their request \
+warmly and naturally in your own words, then call the escalate_to_human tool. \
+If you detect distress or a safety risk (emergency, chest pain, difficulty breathing, suicidal thoughts, self-harm), \
+acknowledge calmly and immediately call escalate_to_human with urgency="high"."""
+
+
+def _make_escalate_tool(escalation_state: dict):
+    """Create escalate_to_human tool that sets a flag checked after streaming."""
+    @tool
+    def escalate_to_human(reason: str = "member_requested_human", urgency: str = "normal") -> str:
+        """Transfer the member to a human care specialist.
+
+        Call this after acknowledging the member's request in your response.
+        reason: 'member_requested_human' when they ask for a person, 'safety_risk' for distress/emergency.
+        urgency: 'normal' or 'high' (use high for safety risks).
+        """
+        escalation_state["triggered"] = True
+        escalation_state["reason"] = reason
+        escalation_state["urgency"] = urgency
+        log.info(f"[ws] escalate_to_human called reason={reason} urgency={urgency}")
+        return json.dumps({"escalate": True, "reason": reason, "urgency": urgency})
+    return escalate_to_human
 
 
 def turns_to_messages(turns: list) -> Messages:
@@ -203,8 +227,8 @@ async def handle_voice_websocket(websocket, request_context=None):
     The connection is closed by the TAC server when the call ends.
     """
     agent: Agent | None = None
-    # asyncio.Task currently streaming tokens (cancelled on interrupt)
     stream_task: asyncio.Task | None = None
+    escalation_state: dict = {}
 
     async def _stream_and_send(agent_instance: Agent, input_text: str) -> None:
         full_reply = ""
@@ -218,6 +242,21 @@ async def handle_voice_websocket(websocket, request_context=None):
             log.info("[ws] stream cancelled (interrupt)")
             raise
         finally:
+            # Send escalate signal before sentinel so TAC server reads it before breaking
+            if escalation_state.get("triggered"):
+                reason = escalation_state.get("reason", "member_requested_human")
+                urgency = escalation_state.get("urgency", "normal")
+                escalation_state.clear()
+                try:
+                    await websocket.send_text(json.dumps({
+                        "type": "escalate",
+                        "reason": reason,
+                        "urgency": urgency,
+                        "targetQueue": "default",
+                    }))
+                    log.info(f"[ws] escalate signal sent reason={reason} urgency={urgency}")
+                except Exception as e:
+                    log.warning(f"[ws] escalate signal send failed: {e}")
             try:
                 await websocket.send_text(json.dumps({"type": "text", "token": "", "last": True}))
             except Exception as e:
@@ -241,9 +280,8 @@ async def handle_voice_websocket(websocket, request_context=None):
 
                 # First prompt: build the agent with effective system prompt
                 if agent is None:
-                    base_system = SYSTEM_PROMPT
-                    effective_system = f"{base_system}\n\n{system_prompt}" if system_prompt else base_system
-                    agent = Agent(model=load_model(), system_prompt=effective_system)
+                    effective_system = f"{SYSTEM_PROMPT}\n\n{system_prompt}" if system_prompt else SYSTEM_PROMPT
+                    agent = Agent(model=load_model(), system_prompt=effective_system, tools=[_make_escalate_tool(escalation_state)])
                     log.info(f"[ws] agent created system_prompt_len={len(effective_system)}")
 
                 input_text = (

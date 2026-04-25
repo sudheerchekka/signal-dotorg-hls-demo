@@ -33,8 +33,10 @@ import json
 import logging
 import os
 import time
+from base64 import b64encode
 from collections.abc import AsyncGenerator
 from typing import Optional
+from xml.sax.saxutils import escape
 
 import requests
 import websockets
@@ -73,6 +75,17 @@ PUBLIC_DOMAIN = (os.environ.get("VOICE_PUBLIC_DOMAIN") or "").lstrip("https://")
 TAC_PORT = int(os.environ.get("TAC_PORT", "8000"))
 APP_PORT = int(os.environ.get("APP_PORT", "8001"))
 
+# Flex escalation / handoff (Phase 1)
+ESCALATION_ENABLED = os.environ.get("ESCALATION_ENABLED", "true").lower() in ("1", "true", "yes")
+TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_TAC_ACCOUNT_SID", "")
+TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_TAC_AUTH_TOKEN", "")
+FLEX_HANDOFF_APPLICATION_SID = os.environ.get("TWILIO_FLEX_HANDOFF_APPLICATION_SID", "")
+FLEX_DEFAULT_QUEUE = os.environ.get("TWILIO_FLEX_DEFAULT_QUEUE", "healthcare")
+FLEX_ESCALATION_ANNOUNCEMENT = os.environ.get(
+    "TWILIO_FLEX_ESCALATION_ANNOUNCEMENT",
+    "Of course! Let me connect you with one of our care specialists right away. Please hold for just a moment.",
+)
+
 # Local dev: set AGENT_LOCAL_URL=http://localhost:8080 to bypass presigned URL and
 # connect directly to agentcore dev server. Unset (or empty) = use deployed AgentCore.
 AGENT_LOCAL_URL = os.environ.get("AGENT_LOCAL_URL", "").rstrip("/")
@@ -83,12 +96,23 @@ MEMORY_STORE_ID = os.environ.get("MEMORY_STORE_ID", "")
 MEMORY_API_KEY = os.environ.get("TWILIO_API_KEY", "")
 MEMORY_API_TOKEN = os.environ.get("TWILIO_API_TOKEN", "")
 
-# AgentCore presigned-URL WebSocket client
+# AgentCore presigned-URL WebSocket client (lazy init so Flex-only tests need no AWS creds)
 agentcore_client: Optional[AgentCoreRuntimeClient] = None
-if AGENTCORE_RUNTIME_ARN:
-    agentcore_client = AgentCoreRuntimeClient(region=AWS_REGION)
-else:
-    logger.warning("VOICE_CONCIERGE_RUNTIME_ARN not set — AgentCore calls will fail")
+
+
+def _get_agentcore_client() -> Optional[AgentCoreRuntimeClient]:
+    global agentcore_client
+    if agentcore_client:
+        return agentcore_client
+    if not AGENTCORE_RUNTIME_ARN:
+        logger.warning("VOICE_CONCIERGE_RUNTIME_ARN not set — AgentCore calls disabled")
+        return None
+    try:
+        agentcore_client = AgentCoreRuntimeClient(region=AWS_REGION)
+        return agentcore_client
+    except Exception as e:
+        logger.error(f"[agentcore] client init failed: {e}")
+        return None
 
 # TAC + VoiceChannel (memory retrieval disabled; we fetch it ourselves)
 tac = TAC(config=TACConfig.from_env())
@@ -99,10 +123,71 @@ tac = TAC(config=TACConfig.from_env())
 
 agent_connections: dict[str, websockets.ClientConnection] = {}
 pending_outbound_context: dict[str, dict] = {}
-outbound_conversation_map: dict[str, str] = {}
+outbound_conversation_map: dict[str, dict[str, str] | str] = {}
+conversation_call_sid_map: dict[str, str] = {}
+pending_call_sid_map: dict[str, str] = {}
 system_prompt_cache: dict[str, str] = {}
 greeting_cache: dict[str, str] = {}
 memory_context_cache: dict[str, str] = {}
+
+
+def _twilio_basic_auth_header() -> dict[str, str]:
+    creds = f"{TWILIO_ACCOUNT_SID}:{TWILIO_AUTH_TOKEN}".encode("utf-8")
+    return {"Authorization": f"Basic {b64encode(creds).decode('ascii')}"}
+
+
+def _build_flex_transfer_twiml(conv_id: str, reason: str, urgency: str, target_queue: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        '<Dial answerOnBridge="true">'
+        '<Application copyParentTo="true">'
+        f"<ApplicationSid>{escape(FLEX_HANDOFF_APPLICATION_SID)}</ApplicationSid>"
+        f'<Parameter name="reason" value="{escape(reason)}" />'
+        "</Application>"
+        "</Dial>"
+        "</Response>"
+    )
+
+
+async def _escalate_call_to_flex(conv_id: str, reason: str, urgency: str, target_queue: str) -> bool:
+    if not ESCALATION_ENABLED:
+        logger.info(f"[escalation] disabled; skipping conv_id={conv_id}")
+        return False
+    if not TWILIO_ACCOUNT_SID or not TWILIO_AUTH_TOKEN:
+        logger.error(f"[escalation] missing Twilio account credentials conv_id={conv_id}")
+        return False
+    if not FLEX_HANDOFF_APPLICATION_SID:
+        logger.error(f"[escalation] missing TWILIO_FLEX_HANDOFF_APPLICATION_SID conv_id={conv_id}")
+        return False
+
+    call_sid = conversation_call_sid_map.get(conv_id)
+    if not call_sid:
+        logger.error(f"[escalation] no call_sid mapped for conv_id={conv_id}")
+        return False
+
+    twiml = _build_flex_transfer_twiml(conv_id, reason, urgency, target_queue)
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_ACCOUNT_SID}/Calls/{call_sid}.json"
+    headers = {"Content-Type": "application/x-www-form-urlencoded", **_twilio_basic_auth_header()}
+    payload = {"Twiml": twiml}
+
+    loop = asyncio.get_event_loop()
+
+    def _do_request() -> requests.Response:
+        return requests.post(url, data=payload, headers=headers, timeout=10)
+
+    try:
+        res = await loop.run_in_executor(None, _do_request)
+        if res.status_code >= 300:
+            logger.error(f"[escalation] Twilio update failed status={res.status_code} conv_id={conv_id} body={res.text[:500]}")
+            return False
+        logger.info(
+            f"[escalation] transferred conv_id={conv_id} call_sid={call_sid} reason={reason} urgency={urgency} queue={target_queue or FLEX_DEFAULT_QUEUE} app_sid={FLEX_HANDOFF_APPLICATION_SID}"
+        )
+        return True
+    except Exception as e:
+        logger.error(f"[escalation] transfer exception conv_id={conv_id}: {e}", exc_info=True)
+        return False
 
 # ---------------------------------------------------------------------------
 # TAC Memory helpers
@@ -205,18 +290,22 @@ async def get_or_create_agent_ws(session_id: str) -> Optional[websockets.ClientC
             url = AGENT_LOCAL_WS_URL
             logger.info(f"[agentcore] local dev connecting to {url}")
         else:
-            if not agentcore_client:
+            client = _get_agentcore_client()
+            if not client:
                 logger.error("[agentcore] no client and AGENT_LOCAL_URL not set")
                 return None
-            url = agentcore_client.generate_presigned_url(
+            url = client.generate_presigned_url(
                 runtime_arn=AGENTCORE_RUNTIME_ARN,
                 session_id=session_id,
             )
-        import ssl as _ssl
-        _ssl_ctx = _ssl.create_default_context()
-        _ssl_ctx.check_hostname = False
-        _ssl_ctx.verify_mode = _ssl.CERT_NONE
-        ws = await websockets.connect(url, ssl=_ssl_ctx)
+        if url.startswith("wss://"):
+            import ssl as _ssl
+            _ssl_ctx = _ssl.create_default_context()
+            _ssl_ctx.check_hostname = False
+            _ssl_ctx.verify_mode = _ssl.CERT_NONE
+            ws = await websockets.connect(url, ssl=_ssl_ctx)
+        else:
+            ws = await websockets.connect(url)
         agent_connections[session_id] = ws
         logger.info(f"[agentcore] connected session_id={session_id} in {(time.time()-t0)*1000:.0f}ms")
         return ws
@@ -270,6 +359,15 @@ class OwlVoiceChannel(VoiceChannel):
         if outbound_conv_id and outbound_conv_id in pending_outbound_context:
             pending_outbound_context[conv_id] = pending_outbound_context.pop(outbound_conv_id)
             logger.info(f"[setup] mapped outboundConvId={outbound_conv_id} → maestroConvId={conv_id}")
+
+        call_sid = extra.get("callSid", "")
+        if call_sid:
+            conversation_call_sid_map[conv_id] = call_sid
+        elif outbound_conv_id and outbound_conv_id in pending_call_sid_map:
+            conversation_call_sid_map[conv_id] = pending_call_sid_map.pop(outbound_conv_id)
+
+        if conv_id in conversation_call_sid_map:
+            logger.info(f"[setup] call_sid mapped conv_id={conv_id} call_sid={conversation_call_sid_map[conv_id]}")
 
         # Populate outbound_conversation_map immediately at call setup so the CI
         # webhook can find the member phone even if the caller hangs up before speaking.
@@ -328,7 +426,10 @@ async def handle_message_ready(
             # Outbound call
             system_prompt_cache[conv_id] = _build_system_prompt(ctx["name"], ctx["goal"], ctx["goalDesc"])
             greeting_cache[conv_id] = ctx.get("greeting", "")
-            outbound_conversation_map[conv_id] = ctx["phone"]
+            outbound_conversation_map[conv_id] = {
+                "phone": ctx["phone"],
+                "profileId": context.profile_id or "",
+            }
             phone = ctx["phone"]
             logger.info(f"[healthcare] outbound ctx applied conv_id={conv_id} member={ctx['name']}")
         else:
@@ -376,6 +477,7 @@ async def handle_message_ready(
 
         async def stream_from_agent() -> AsyncGenerator[str, None]:
             first_token = False
+            escalated = False
             try:
                 async for raw in agent_ws:
                     data = json.loads(raw)
@@ -389,6 +491,19 @@ async def handle_message_ready(
                             yield token
                         if data.get("last", False):
                             break
+                    elif msg_type == "escalate":
+                        reason = str(data.get("reason", "member_requested_human"))
+                        urgency = str(data.get("urgency", "normal"))
+                        target_queue = str(data.get("targetQueue", FLEX_DEFAULT_QUEUE))
+                        escalated = await _escalate_call_to_flex(
+                            conv_id=conv_id,
+                            reason=reason,
+                            urgency=urgency,
+                            target_queue=target_queue,
+                        )
+                        if not escalated:
+                            yield " Unfortunately I wasn't able to complete the transfer. Please try again."
+                        break
                     elif msg_type == "tool_start":
                         logger.info(f"[agentcore] tool_start tool={data.get('tool')}")
                     elif msg_type == "tool_result":
@@ -426,6 +541,7 @@ async def handle_conversation_ended(context: ConversationSession) -> None:
     system_prompt_cache.pop(conv_id, None)
     greeting_cache.pop(conv_id, None)
     memory_context_cache.pop(conv_id, None)
+    conversation_call_sid_map.pop(conv_id, None)
     # outbound_conversation_map entry stays until CI webhook consumes it
     logger.info(f"[healthcare] cleaned up conv_id={conv_id}")
 
@@ -478,6 +594,7 @@ async def post_twiml(request: Request) -> Response:
             "websocket_url": ws_url,
             "action_url": callback_url,
             "welcome_greeting": "Hello! This is the Owl Health Care Team. How can I assist you today?",
+            "custom_parameters": {"callSid": form.get("CallSid", "")},
         },
         call_sid=form.get("CallSid", ""),
     )
@@ -493,6 +610,8 @@ async def post_twiml_outbound(request: Request) -> Response:
 
     greeting = ctx.get("greeting", "") if ctx else "Hello! This is the Owl Health Care Team."
     form = {k: str(v) for k, v in (await request.form()).items()}
+    if conv_id and form.get("CallSid", ""):
+        pending_call_sid_map[conv_id] = form.get("CallSid", "")
     ws_url, callback_url = _get_urls(request)
     # For outbound calls swap From/To so TAC labels the member (To) as CUSTOMER.
     # This ensures memory extraction writes summaries to the member's profile,
@@ -507,7 +626,10 @@ async def post_twiml_outbound(request: Request) -> Response:
             "websocket_url": ws_url,
             "action_url": callback_url,
             "welcome_greeting": greeting,
-            "custom_parameters": {"outboundConvId": conv_id} if conv_id else {},
+            "custom_parameters": {
+                "outboundConvId": conv_id,
+                "callSid": form.get("CallSid", ""),
+            } if conv_id else {"callSid": form.get("CallSid", "")},
         },
         call_sid=form.get("CallSid", ""),
     )
@@ -577,6 +699,34 @@ async def browser_answer_twiml(request: Request) -> Response:
     <Client>care-team-agent</Client>
   </Dial>
 </Response>"""
+    return Response(content=twiml, media_type="application/xml")
+
+
+@app.post("/flex-direct-twiml")
+async def flex_direct_twiml(request: Request) -> Response:
+    """TwiML: direct outbound test path that immediately enqueues to Flex."""
+    params = dict(request.query_params)
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    reason = params.get("reason", "flex_test")
+    urgency = params.get("urgency", "normal")
+    target_queue = params.get("targetQueue", FLEX_DEFAULT_QUEUE)
+    member_name = params.get("memberName", "Member")
+
+    if not FLEX_HANDOFF_APPLICATION_SID:
+        fallback = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Flex handoff application is not configured. Please contact support.</Say></Response>"
+        logger.error("[flex-direct] missing TWILIO_FLEX_HANDOFF_APPLICATION_SID")
+        return Response(content=fallback, media_type="application/xml")
+
+    conv_id = f"flex-test-{form.get('CallSid', '')}"
+    twiml = _build_flex_transfer_twiml(
+        conv_id=conv_id,
+        reason=reason,
+        urgency=urgency,
+        target_queue=target_queue,
+    )
+    logger.info(
+        f"[flex-direct] enqueue call_sid={form.get('CallSid', '')} to={form.get('To', '')} member={member_name} reason={reason} urgency={urgency} queue={target_queue}"
+    )
     return Response(content=twiml, media_type="application/xml")
 
 
